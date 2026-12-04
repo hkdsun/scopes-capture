@@ -36,10 +36,18 @@ struct ContentView: View {
         .background(WindowChrome(docked: docked, aspect: model.sourceSize))
         .task {
             // Test hooks: `--image <path>` opens a still without touching screen capture
-            // (so no permission prompt); `--dock` starts in dock mode; `--scopes` opens the
+            // (so no permission prompt); `--dock` starts in dock mode; `--dock-cycle` docks and
+            // undocks again after 1.5 s (title bar layout check); `--scopes` opens the
             // scope column.
             if CommandLine.arguments.contains("--dock") { model.dockMode = true }
             if CommandLine.arguments.contains("--scopes") { model.showScopes = true }
+            if CommandLine.arguments.contains("--dock-cycle") {
+                Task {
+                    model.dockMode = true
+                    try? await Task.sleep(for: .seconds(1.5))
+                    model.dockMode = false
+                }
+            }
             if let i = CommandLine.arguments.firstIndex(of: "--image"), i + 1 < CommandLine.arguments.count {
                 model.loadImage(url: URL(fileURLWithPath: CommandLine.arguments[i + 1]))
                 return
@@ -408,7 +416,13 @@ struct WindowChrome: NSViewRepresentable {
         private var undockedSize: NSSize?
 
         var docked = false {
-            didSet { if docked != oldValue { scheduleApply() } }
+            didSet {
+                guard docked != oldValue else { return }
+                // Show the traffic lights again before SwiftUI brings the toolbar back: a toolbar
+                // laid out while they're hidden puts its first item on top of them.
+                if !docked { setWindowButtonsHidden(false) }
+                scheduleApply()
+            }
         }
 
         var aspect: CGSize? {
@@ -461,8 +475,12 @@ struct WindowChrome: NSViewRepresentable {
                     setFrameSize(size, of: window)
                 }
             }
+            setWindowButtonsHidden(docked)
+        }
+
+        private func setWindowButtonsHidden(_ hidden: Bool) {
             for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                window.standardWindowButton(button)?.isHidden = docked
+                window?.standardWindowButton(button)?.isHidden = hidden
             }
         }
 
