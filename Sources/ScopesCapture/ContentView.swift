@@ -526,7 +526,7 @@ struct ShortcutsGuide: View {
         ("Scroll / pinch", "Zoom toward the pointer (mouse wheel, trackpad pinch, or ⌘ + two-finger scroll)"),
         ("Two-finger scroll", "Pan around when zoomed in"),
         ("0 · double-click", "Fit the whole picture (reset zoom)"),
-        ("R", "Select the capture region: drag on the screen overlay, ↩ to apply, F for the whole screen, esc to cancel. Remembered per display."),
+        ("R", "Select the capture region: drag on the screen overlay (⌥/⇧-drag redraws it), ↩ to apply, F for the whole screen, esc to cancel. Remembered per display."),
         ("Right-click", "Toggle dock mode: picture only, floating above other windows, window locked to the picture's shape. Right-click again to restore the full window. Control-click works too."),
         ("S", "Show / hide the scope column (Waveform, Vectorscope, …)"),
         ("⇧1 – ⇧5", "Focused scope pane: Waveform · Vectorscope · Sat/Lum · Histogram · Twin Peaks"),

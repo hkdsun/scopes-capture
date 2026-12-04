@@ -2,15 +2,24 @@ import AppKit
 
 /// Full-screen overlay for picking the capture region on one display.
 ///
-/// Drag to draw a new region, drag inside it to move it, drag a handle to resize.
-/// Return applies, Esc cancels, F selects the whole screen. Rectangles are exchanged in the
-/// display's points with a top-left origin (ScreenCaptureKit's `sourceRect` space).
+/// Drag to draw a new region, drag inside it to move it, drag an edge or corner to resize,
+/// ⌥- or ⇧-drag anywhere to draw a fresh region. Return applies, Esc cancels, F selects the
+/// whole screen. Rectangles are exchanged in the display's points with a top-left origin
+/// (ScreenCaptureKit's `sourceRect` space).
+///
+/// While it is up the selector holds on to keyboard focus: other displays are covered by
+/// click-absorbing shields, the Dock, ⌘-Tab and Mission Control / hot corners are disabled,
+/// and the overlay takes focus back if something else grabs it.
 @MainActor
 final class RegionSelector {
     private static var active: RegionSelector?
 
     private let window: OverlayWindow
+    private var shields: [OverlayWindow] = []
     private let onCommit: (CGRect?) -> Void
+    private var observers: [NSObjectProtocol] = []
+    private var savedPresentation: NSApplication.PresentationOptions?
+    private var closed = false
 
     static var isActive: Bool { active != nil }
 
@@ -21,20 +30,12 @@ final class RegionSelector {
         active?.close()
         let selector = RegionSelector(screen: screen, initial: initial, onCommit: onCommit)
         active = selector
-        NSApp.activate(ignoringOtherApps: true)
-        selector.window.makeKeyAndOrderFront(nil)
+        selector.show()
     }
 
     private init(screen: NSScreen, initial: CGRect?, onCommit: @escaping (CGRect?) -> Void) {
         self.onCommit = onCommit
-        window = OverlayWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.setFrame(screen.frame, display: false)
-        window.level = .screenSaver
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.isReleasedWhenClosed = false
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        window = Self.makeWindow(on: screen, canBecomeKey: true)
 
         let size = screen.frame.size
         // Top-left-origin display points -> bottom-left-origin view points.
@@ -44,6 +45,17 @@ final class RegionSelector {
                                     pixelScale: screen.backingScaleFactor)
         window.contentView = view
         window.initialFirstResponder = view
+
+        // Dim the other displays and swallow clicks there, so a stray click can't hand focus to
+        // another app (which left the overlay up but deaf to Return/Esc).
+        for other in NSScreen.screens where other != screen {
+            let shield = Self.makeWindow(on: other, canBecomeKey: false)
+            let shieldView = ShieldView(frame: CGRect(origin: .zero, size: other.frame.size),
+                                        message: "Selecting the region on \(screen.localizedName)  ·  esc cancels")
+            shieldView.onClick = { [weak self] in self?.reclaimFocus() }
+            shield.contentView = shieldView
+            shields.append(shield)
+        }
 
         view.onFinish = { [weak self] result in
             guard let self else { return }
@@ -64,17 +76,109 @@ final class RegionSelector {
         }
     }
 
+    private static func makeWindow(on screen: NSScreen, canBecomeKey: Bool) -> OverlayWindow {
+        let w = OverlayWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        w.allowsKey = canBecomeKey
+        w.setFrame(screen.frame, display: false)
+        w.level = .screenSaver
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.hasShadow = false
+        w.isReleasedWhenClosed = false
+        w.acceptsMouseMovedEvents = true
+        // A clear window lets clicks on its fully transparent pixels (the inside of the region)
+        // fall through to whatever app is underneath. Claim the whole window explicitly.
+        w.ignoresMouseEvents = false
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        return w
+    }
+
+    private func show() {
+        for shield in shields { shield.orderFrontRegardless() }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        lockDownPresentation()
+
+        let center = NotificationCenter.default
+        // If focus is taken anyway (a system dialog, a click that slipped through), take it back.
+        observers.append(center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleReclaim() }
+        })
+        observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleReclaim() }
+        })
+    }
+
+    private func scheduleReclaim() {
+        DispatchQueue.main.async { [weak self] in self?.reclaimFocus() }
+    }
+
+    private func reclaimFocus() {
+        guard !closed else { return }
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if !window.isKeyWindow { window.makeKeyAndOrderFront(nil) }
+        if let view = window.contentView, window.firstResponder !== view { window.makeFirstResponder(view) }
+    }
+
+    /// Hides the Dock and disables ⌘-Tab, Mission Control and hot corners while selecting:
+    /// dragging a handle into a screen corner otherwise fires a hot corner and loses focus.
+    private func lockDownPresentation() {
+        let current = NSApp.presentationOptions
+        // Leave a full-screen app window's options alone: changing them there can throw.
+        guard !current.contains(.fullScreen) else { return }
+        var options = current
+        options.remove(.autoHideDock) // mutually exclusive with .hideDock
+        options.formUnion([.hideDock, .disableProcessSwitching, .disableHideApplication])
+        savedPresentation = current
+        NSApp.presentationOptions = options
+    }
+
     private func close() {
-        window.orderOut(nil)
-        window.close()
+        guard !closed else { return }
+        closed = true
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers.removeAll()
+        if let savedPresentation { NSApp.presentationOptions = savedPresentation }
+        for w in shields + [window] {
+            w.orderOut(nil)
+            w.close()
+        }
         if RegionSelector.active === self { RegionSelector.active = nil }
     }
 }
 
-/// Borderless windows can't become key by default; this one must, to receive Return/Esc.
+/// Borderless windows can't become key by default; the editor must, to receive Return/Esc.
 private final class OverlayWindow: NSWindow {
-    override var canBecomeKey: Bool { true }
+    var allowsKey = true
+    override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
+}
+
+/// Dims a display that isn't being edited and absorbs clicks on it.
+private final class ShieldView: NSView {
+    var onClick: (() -> Void)?
+    private let message: String
+
+    init(frame: CGRect, message: String) {
+        self.message = message
+        super.init(frame: frame)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { onClick?() }
+    override func rightMouseDown(with event: NSEvent) { onClick?() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        bounds.fill()
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15, weight: .medium),
+                                                    .foregroundColor: NSColor.white.withAlphaComponent(0.85)]
+        let size = (message as NSString).size(withAttributes: attrs)
+        (message as NSString).draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2),
+                                   withAttributes: attrs)
+    }
 }
 
 private final class RegionEditorView: NSView {
@@ -87,7 +191,7 @@ private final class RegionEditorView: NSView {
     }
 
     private enum Drag {
-        case create(anchor: CGPoint)
+        case create(anchor: CGPoint, previous: CGRect)
         case move(start: CGPoint, original: CGRect)
         case resize(edges: Edges, start: CGPoint, original: CGRect)
     }
@@ -98,17 +202,26 @@ private final class RegionEditorView: NSView {
     private let pixelScale: CGFloat
     private let handleSize: CGFloat = 9
     private let minSize: CGFloat = 16
+    /// How far from the border (either side) an edge can be grabbed.
+    private let edgeGrab: CGFloat = 8
+    /// How far from a corner it can be grabbed (larger than edges: corners are the usual target).
+    private let cornerGrab: CGFloat = 16
 
     init(frame: CGRect, rect: CGRect, pixelScale: CGFloat) {
         self.rect = rect
         self.pixelScale = pixelScale
         super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// The region spans the whole display, so there's nowhere to move it: a plain drag draws instead.
+    private var coversScreen: Bool { rect.insetBy(dx: -1, dy: -1).contains(bounds) }
 
     // MARK: Drawing
 
@@ -119,13 +232,17 @@ private final class RegionEditorView: NSView {
         shade.windingRule = .evenOdd
         NSColor.black.withAlphaComponent(0.5).setFill()
         shade.fill()
+        // Not quite transparent inside the region either, so the window server always routes
+        // clicks there to us (invisible, and our windows are excluded from capture).
+        NSColor.black.withAlphaComponent(0.02).setFill()
+        rect.fill()
 
         let border = NSBezierPath(rect: rect.insetBy(dx: -1, dy: -1))
         border.lineWidth = 2
         NSColor.systemYellow.setStroke()
         border.stroke()
 
-        for (_, handle) in handles() {
+        for handle in handles() {
             NSColor.white.setFill()
             NSBezierPath(rect: handle).fill()
             NSColor.black.withAlphaComponent(0.6).setStroke()
@@ -135,9 +252,10 @@ private final class RegionEditorView: NSView {
         // Size of the capture in pixels, next to the region's top-left corner.
         let size = "\(Int((rect.width * pixelScale).rounded()))×\(Int((rect.height * pixelScale).rounded())) px"
         let labelY = rect.maxY + 6 + 20 < bounds.maxY ? rect.maxY + 6 : rect.maxY - 26
-        drawLabel(size, at: CGPoint(x: rect.minX, y: labelY), font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
+        drawLabel(size, at: CGPoint(x: max(rect.minX, bounds.minX + 4), y: labelY),
+                  font: .monospacedDigitSystemFont(ofSize: 12, weight: .semibold))
 
-        let help = "Drag to select  ·  drag inside to move  ·  drag handles to resize  ·  ↩ apply  ·  F whole screen  ·  esc cancel"
+        let help = "Drag to select  ·  ⌥/⇧-drag to redraw  ·  drag inside to move  ·  drag edges or corners to resize  ·  ↩ apply  ·  F whole screen  ·  esc cancel"
         let helpSize = (help as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)])
         drawLabel(help, at: CGPoint(x: bounds.midX - helpSize.width / 2 - 10, y: bounds.maxY - 80),
                   font: .systemFont(ofSize: 13, weight: .medium))
@@ -152,39 +270,97 @@ private final class RegionEditorView: NSView {
         (text as NSString).draw(at: CGPoint(x: box.minX + 10, y: box.minY + 4), withAttributes: attrs)
     }
 
-    private func handles() -> [(Edges, CGRect)] {
+    /// Handle squares at the corners and edge midpoints, nudged inside the display so they stay
+    /// fully visible when the region touches a screen edge.
+    private func handles() -> [CGRect] {
         let r = rect, s = handleSize
-        let points: [(Edges, CGPoint)] = [
-            ([.left, .bottom], CGPoint(x: r.minX, y: r.minY)), ([.right, .bottom], CGPoint(x: r.maxX, y: r.minY)),
-            ([.left, .top], CGPoint(x: r.minX, y: r.maxY)), ([.right, .top], CGPoint(x: r.maxX, y: r.maxY)),
-            ([.left], CGPoint(x: r.minX, y: r.midY)), ([.right], CGPoint(x: r.maxX, y: r.midY)),
-            ([.bottom], CGPoint(x: r.midX, y: r.minY)), ([.top], CGPoint(x: r.midX, y: r.maxY)),
-        ]
-        return points.map { ($0.0, CGRect(x: $0.1.x - s / 2, y: $0.1.y - s / 2, width: s, height: s)) }
-    }
-
-    // MARK: Mouse
-
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .crosshair)
-        addCursorRect(rect.insetBy(dx: handleSize, dy: handleSize), cursor: .openHand)
-        for (edges, handle) in handles() {
-            let cursor: NSCursor = edges == [.left] || edges == [.right] ? .resizeLeftRight
-                : edges == [.top] || edges == [.bottom] ? .resizeUpDown : .crosshair
-            addCursorRect(handle.insetBy(dx: -4, dy: -4), cursor: cursor)
+        let points = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                      CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY),
+                      CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.midY),
+                      CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.midX, y: r.maxY)]
+        return points.map { p in
+            CGRect(x: min(max(p.x - s / 2, bounds.minX), bounds.maxX - s),
+                   y: min(max(p.y - s / 2, bounds.minY), bounds.maxY - s), width: s, height: s)
         }
     }
 
+    // MARK: Hit testing
+
+    /// Which edges a press at `p` grabs: anywhere along the border (not just on the handles),
+    /// with a larger zone around the corners. Empty when `p` isn't near the border.
+    private func edges(at p: CGPoint) -> Edges {
+        let r = rect
+        guard r.insetBy(dx: -cornerGrab, dy: -cornerGrab).contains(p) else { return [] }
+        // Keep a movable middle on small regions: the grab zones shrink inward, not outward.
+        func reach(_ d: CGFloat, inside: Bool, span: CGFloat, zone: CGFloat) -> Bool {
+            d <= (inside ? min(zone, span / 4) : zone)
+        }
+        let dl = abs(p.x - r.minX), dr = abs(p.x - r.maxX), db = abs(p.y - r.minY), dt = abs(p.y - r.maxY)
+        let (hd, h, hInside): (CGFloat, Edges, Bool) = dl <= dr ? (dl, .left, p.x >= r.minX) : (dr, .right, p.x <= r.maxX)
+        let (vd, v, vInside): (CGFloat, Edges, Bool) = db <= dt ? (db, .bottom, p.y >= r.minY) : (dt, .top, p.y <= r.maxY)
+        let nearH = reach(hd, inside: hInside, span: r.width, zone: edgeGrab)
+        let nearV = reach(vd, inside: vInside, span: r.height, zone: edgeGrab)
+        let corner = reach(hd, inside: hInside, span: r.width, zone: cornerGrab)
+            && reach(vd, inside: vInside, span: r.height, zone: cornerGrab)
+        var e: Edges = []
+        // Outside the region only the near side counts (e.g. just left of it grabs the left edge).
+        if corner || (nearH && r.minY - edgeGrab <= p.y && p.y <= r.maxY + edgeGrab) { e.insert(h) }
+        if corner || (nearV && r.minX - edgeGrab <= p.x && p.x <= r.maxX + edgeGrab) { e.insert(v) }
+        return e
+    }
+
+    private func redrawRequested(_ flags: NSEvent.ModifierFlags) -> Bool {
+        !flags.intersection([.option, .shift]).isEmpty
+    }
+
+    private func dragKind(at p: CGPoint, flags: NSEvent.ModifierFlags) -> Drag {
+        if redrawRequested(flags) { return .create(anchor: p, previous: rect) }
+        let e = edges(at: p)
+        if !e.isEmpty { return .resize(edges: e, start: p, original: rect) }
+        if rect.contains(p), !coversScreen { return .move(start: p, original: rect) }
+        return .create(anchor: p, previous: rect)
+    }
+
+    // MARK: Cursor
+
+    private func cursor(for drag: Drag) -> NSCursor {
+        switch drag {
+        case .create: return .crosshair
+        case .move: return .openHand
+        case .resize(let e, _, _):
+            if e == [.left] || e == [.right] { return .resizeLeftRight }
+            if e == [.top] || e == [.bottom] { return .resizeUpDown }
+            if #available(macOS 15.0, *) {
+                let position: NSCursor.FrameResizePosition =
+                    e == [.left, .top] ? .topLeft : e == [.right, .top] ? .topRight
+                    : e == [.left, .bottom] ? .bottomLeft : .bottomRight
+                return .frameResize(position: position, directions: .all)
+            }
+            return .crosshair
+        }
+    }
+
+    private func updateCursor(flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        guard drag == nil, let window else { return }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        cursor(for: dragKind(at: p, flags: flags)).set()
+    }
+
+    override func mouseMoved(with event: NSEvent) { updateCursor(flags: event.modifierFlags) }
+    override func cursorUpdate(with event: NSEvent) { updateCursor(flags: event.modifierFlags) }
+    override func flagsChanged(with event: NSEvent) { updateCursor(flags: event.modifierFlags) }
+
+    // MARK: Mouse
+
     override func mouseDown(with event: NSEvent) {
+        window?.makeKey()
         let p = convert(event.locationInWindow, from: nil)
-        if let (edges, _) = handles().first(where: { $0.1.insetBy(dx: -5, dy: -5).contains(p) }) {
-            drag = .resize(edges: edges, start: p, original: rect)
-        } else if rect.contains(p) {
-            drag = .move(start: p, original: rect)
-            NSCursor.closedHand.set()
-        } else {
-            drag = .create(anchor: p)
-            rect = CGRect(origin: p, size: .zero)
+        let kind = dragKind(at: p, flags: event.modifierFlags)
+        drag = kind
+        switch kind {
+        case .create: rect = CGRect(origin: p, size: .zero)
+        case .move: NSCursor.closedHand.set()
+        case .resize: cursor(for: kind).set()
         }
         needsDisplay = true
     }
@@ -192,7 +368,7 @@ private final class RegionEditorView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let p = clamp(convert(event.locationInWindow, from: nil))
         switch drag {
-        case .create(let anchor):
+        case .create(let anchor, _):
             rect = CGRect(x: min(anchor.x, p.x), y: min(anchor.y, p.y),
                           width: abs(p.x - anchor.x), height: abs(p.y - anchor.y))
         case .move(let start, let original):
@@ -215,13 +391,13 @@ private final class RegionEditorView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        if case .create = drag, rect.width < minSize || rect.height < minSize {
-            // A click without a real drag: treat it as "whole screen" rather than a sliver.
-            rect = bounds
+        if case .create(_, let previous) = drag, rect.width < minSize || rect.height < minSize {
+            // A click (or a sliver) instead of a real drag: keep the region we had.
+            rect = previous
         }
         drag = nil
-        window?.invalidateCursorRects(for: self)
         needsDisplay = true
+        updateCursor(flags: event.modifierFlags)
     }
 
     private func clamp(_ p: CGPoint) -> CGPoint {

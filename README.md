@@ -93,6 +93,7 @@ chrome, clicks and mouse travel to a minimum.
   - Double-click or `0` fits the whole picture, as does picking a new source.
 - **Capture region on screen.** Press `R` to dim the display and draw, move or resize the
   region right where it is: `↩` applies, `F` selects the whole screen, `esc` cancels.
+  Grab any edge or corner to resize, or hold `⌥`/`⇧` and drag anywhere to draw a fresh region.
   - The change applies live, with no restart.
   - Each display remembers its own region across launches.
   - The app's own windows, including this overlay, are never captured.
