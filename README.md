@@ -10,7 +10,7 @@ Picture scopes (drawn over the image):
 - **Tint** — green ↔ magenta (CIE a*) per pixel, with GPU-measured average cast.
 - **Neutrals** — near-neutral pixels colored blue ↔ yellow (CIE b*) for setting white balance.
 
-Measurement scopes (scope column, press **S**; 1–3 panes, each with its own type and mode):
+Measurement scopes (scope column, shown at launch, **S** or **↩** toggles it; 1–3 panes, each with its own type and mode):
 - **Waveform** — Luma, RGB overlay, RGB Parade, YRGB Parade; 10% graticule.
 - **Vectorscope** — YUV with 75%/100% bar targets, skin line and 1×/2×/5× zoom; HSL polar mode.
 - **Sat / Lum** — saturation against luma with a 95th-percentile curve.
@@ -38,7 +38,7 @@ All renders below use [`docs/sample.jpg`](docs/sample.jpg). Regenerate them with
 <tr>
 <td><img src="docs/screenshots/tint.jpg" alt="Tint"><br><b>Tint</b><br>Green ↔ magenta (a*) per pixel; skin redness shows magenta.</td>
 <td><img src="docs/screenshots/neutrals.jpg" alt="Neutrals"><br><b>Neutrals</b><br>Near-neutral pixels coloured blue ↔ yellow (b*) for white balance.</td>
-<td><img src="docs/screenshots/app-dock.jpg" alt="Dock mode"><br><b>Dock mode</b><br>Right-click: picture only, floating, locked to the picture's shape.</td>
+<td><img src="docs/screenshots/app-dock.jpg" alt="Dock mode"><br><b>Dock mode</b><br>Right-click: picture (and scopes) only, floating, locked to their shape.</td>
 </tr>
 </table>
 
@@ -68,24 +68,28 @@ All renders below use [`docs/sample.jpg`](docs/sample.jpg). Regenerate them with
 Scopes Capture is meant to sit next to your grading or retouching app all session, so it keeps
 chrome, clicks and mouse travel to a minimum.
 
-- **Dock mode.** Right-click the picture (or ⌃-click) to strip the window down to the picture alone:
-  no title bar, toolbar, legend or status bar. Right-click again to get the full window back at
-  its previous size.
+- **Dock mode.** Right-click the picture or a scope (or ⌃-click) to strip the window down to the
+  picture and the scope column: no title bar, toolbar, legend or status bar. `S`/`↩` shows or hides
+  the scopes there too. Right-click again to get the full window back at its previous size.
   - **Stays on top** of other apps' windows, follows you to every Space, and is set up to sit over
     full-screen apps.
-  - **No black bars.** The window locks to the picture's aspect ratio when you dock, when you resize,
-    and when the source changes.
+  - **No black bars.** The window locks to the picture's aspect ratio (plus the scope column) when
+    you dock, when you resize, and when the source changes. Showing or hiding the scopes widens or
+    narrows the window and leaves the picture alone.
 - **Drag the picture to move the window.** This works in both full and dock mode, so you don't need
   a title bar. The first click on an inactive window starts the drag straight away.
 - **Keyboard first, no modifiers.**
-  - `1`–`4` switch picture scopes, `↑`/`↓` step through false colour presets, `S` shows the scope
-    column, `R` picks the capture region, and `Q` quits.
+  - `1`–`4` (or `←`/`→`) switch picture scopes, `↑`/`↓` step through false colour presets, `S`
+    or `↩` shows or hides the scope column, `R` picks the capture region, and `Q` quits.
+  - Middle-click the picture for the next view, or a scope pane for its next mode (`⇧` goes back).
   - A short label confirms each change. That's the only place you see the name in dock mode,
     where there's no legend.
   - Keys are ignored while a dialog or the Options panel is open, and whenever ⌘, ⌃ or ⌥ is held,
     so system shortcuts keep working.
-- **Shortcut guide.** Press `?` (⇧/) for an overlay listing every key and mouse action, including
-  right-click and drag. Close it with `esc`, `?` or a click. It's also under **Help › Keyboard Shortcuts**.
+- **Shortcut guide.** Press `?` (⇧/) for a floating panel listing every key and mouse action,
+  including right-click and drag. It opens beside the window, so it fits even next to a small dock
+  window, and keys keep going to the scopes while it's open. Close it with `esc`, `?` or its close
+  button. It's also under **Help › Keyboard Shortcuts**.
 - **Zoom without leaving the picture.**
   - The mouse wheel or a trackpad pinch zooms toward the pointer. Past 1:1, pixels show as crisp
     blocks, so you can read exactly which band each pixel falls in.
@@ -99,7 +103,7 @@ chrome, clicks and mouse travel to a minimum.
   - The app's own windows, including this overlay, are never captured.
 - **Nothing to set up at launch.** The app starts capturing the main display straight away, and
   the source list updates itself as windows and apps come and go.
-- **Scopes stay out of the way.** The scope column is hidden until you press `S`. Panes remember
+- **Scopes one key away.** The scope column is open at launch, and `S` or `↩` hides it. Panes remember
   their layout, and `⇧1`–`⇧5` and `⇧↑`/`⇧↓` act on whichever pane you clicked last.
 
 ## Controls
@@ -107,14 +111,16 @@ chrome, clicks and mouse travel to a minimum.
 | Key / action | Does |
 | --- | --- |
 | 1 / 2 / 3 / 4 | False Color / Skintone / Tint / Neutrals |
+| ← / → | Previous / next view, wrapping around |
 | ↑ / ↓ | Previous / next false color preset (False Color mode) |
 | Drag the picture | Move the window (full and dock mode) |
 | Mouse wheel / trackpad pinch / ⌘ + two-finger scroll | Zoom toward the pointer (pixels go crisp past 1:1) |
 | Two-finger scroll | Pan when zoomed in |
 | 0 or double-click | Fit the whole picture |
 | R | Select the capture region on screen (↩ apply, F whole screen, esc cancel); remembered per display |
-| Right-click (or ⌃-click) the picture | Toggle dock mode: picture only, floats above other windows, window keeps the picture's aspect ratio |
-| S | Show / hide the scope column |
+| Right-click (or ⌃-click) the picture or a scope | Toggle dock mode: picture and scopes only, floats above other windows, window keeps their shape |
+| S or ↩ | Show / hide the scope column (also in dock mode) |
+| Middle-click | Next view (picture) or next mode (scope pane); ⇧ goes back |
 | ⇧1 – ⇧5 | Focused scope pane → Waveform / Vectorscope / Sat-Lum / Histogram / Twin Peaks |
 | ⇧↑ / ⇧↓ | Previous / next mode of the focused scope pane |
 | ? | Keyboard shortcut guide (also Help › Keyboard Shortcuts) |

@@ -9,8 +9,8 @@ struct ContentView: View {
         let docked = model.dockMode
         Group {
             if docked {
-                // Picture only, extending under the (transparent) title bar.
-                scopeView.ignoresSafeArea()
+                // Picture (and scopes), extending under the (transparent) title bar.
+                dockedLayout.ignoresSafeArea()
             } else {
                 HSplitView {
                     imageColumn
@@ -26,21 +26,21 @@ struct ContentView: View {
         .background(Color.black)
         .ignoresSafeArea(edges: docked ? .top : [])
         .overlay(alignment: .top) { toast }
-        .overlay {
-            if model.showShortcuts {
-                ShortcutsGuide { model.showShortcuts = false }
-            }
+        .onChange(of: model.showShortcuts) { _, show in
+            ShortcutsPanel.shared.setVisible(show) { model.showShortcuts = false }
         }
         .toolbar { toolbar }
         .toolbar(docked ? .hidden : .visible, for: .windowToolbar)
-        .background(WindowChrome(docked: docked, aspect: model.sourceSize))
+        .background(WindowChrome(docked: docked, aspect: model.sourceSize,
+                                 scopeColumn: docked ? model.dockScopeColumn : 0))
         .task {
             // Test hooks: `--image <path>` opens a still without touching screen capture
             // (so no permission prompt); `--dock` starts in dock mode; `--dock-cycle` docks and
-            // undocks again after 1.5 s (title bar layout check); `--scopes` opens the
-            // scope column.
+            // undocks again after 1.5 s (title bar layout check); `--no-scopes` starts with the
+            // scope column hidden; `--shortcuts` opens the shortcut guide.
             if CommandLine.arguments.contains("--dock") { model.dockMode = true }
-            if CommandLine.arguments.contains("--scopes") { model.showScopes = true }
+            if CommandLine.arguments.contains("--no-scopes") { model.showScopes = false }
+            if CommandLine.arguments.contains("--shortcuts") { model.showShortcuts = true }
             if CommandLine.arguments.contains("--dock-cycle") {
                 Task {
                     model.dockMode = true
@@ -68,8 +68,26 @@ struct ContentView: View {
         ZStack {
             MetalScopeView(delegate: model.imageScope, frames: model.frames,
                            zoomTarget: model.imageScope,
-                           onRightClick: { model.dockMode.toggle() }) { model.imageScope.view = $0 }
+                           onRightClick: { model.dockMode.toggle() },
+                           onMiddleClick: { backwards in model.cycleView(by: backwards ? -1 : 1) }) {
+                model.imageScope.view = $0
+            }
             if model.sourceSize == nil { placeholder.allowsHitTesting(false) }
+        }
+    }
+
+    /// Dock mode: the picture at its own aspect ratio, with the scope column beside it sized
+    /// from the window height (WindowChrome locks the window to the sum of the two).
+    private var dockedLayout: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                scopeView
+                if model.showScopes {
+                    Rectangle().fill(Color(white: 0.16)).frame(width: 1)
+                    ScopeStack(compact: true)
+                        .frame(width: min(geo.size.width * 0.75, (geo.size.height * model.dockScopeColumn).rounded()))
+                }
+            }
         }
     }
 
@@ -157,7 +175,7 @@ struct ContentView: View {
             }
             .pickerStyle(.segmented)
             .fixedSize()
-            .help("Scope mode (keys 1–4)")
+            .help("Scope mode (keys 1–4, ←/→ to cycle)")
         }
         ToolbarItem {
             switch model.settings.imageMode {
@@ -185,7 +203,7 @@ struct ContentView: View {
         }
         ToolbarItem {
             Toggle(isOn: $model.showScopes) { Label("Scopes", systemImage: "waveform.path.ecg.rectangle") }
-                .help("Show Twin Peaks scope")
+                .help("Show / hide scopes (S or ↩)")
         }
     }
 
@@ -296,6 +314,8 @@ struct MetalScopeView: NSViewRepresentable {
     let frames: FrameSource
     var zoomTarget: ImageScopeRenderer? = nil
     var onRightClick: (() -> Void)? = nil
+    /// Middle click; the argument is true when ⇧ is held (step backwards).
+    var onMiddleClick: ((Bool) -> Void)? = nil
     var onMouseDown: (() -> Void)? = nil
     let onCreate: (MTKView) -> Void
 
@@ -317,6 +337,7 @@ struct MetalScopeView: NSViewRepresentable {
 
     func updateNSView(_ view: ScopeMTKView, context: Context) {
         view.onRightClick = onRightClick
+        view.onMiddleClick = onMiddleClick
         view.zoomTarget = zoomTarget
         view.onMouseDown = onMouseDown
     }
@@ -326,6 +347,7 @@ struct MetalScopeView: NSViewRepresentable {
 /// left-click and drag on the picture moves the window, in dock mode and full mode alike.
 final class ScopeMTKView: MTKView {
     var onRightClick: (() -> Void)?
+    var onMiddleClick: ((Bool) -> Void)?
     var onMouseDown: (() -> Void)?
     /// When set, scroll/pinch zooms and pans this renderer's picture.
     weak var zoomTarget: ImageScopeRenderer?
@@ -378,6 +400,12 @@ final class ScopeMTKView: MTKView {
         onRightClick()
     }
 
+    override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, let onMiddleClick else { return super.otherMouseDown(with: event) }
+        onMouseDown?()
+        onMiddleClick(event.modifierFlags.contains(.shift))
+    }
+
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control), let onRightClick { return onRightClick() }
         onMouseDown?()
@@ -392,14 +420,17 @@ final class ScopeMTKView: MTKView {
 /// SwiftUI's hosting view observes it and can crash if it changes during a graph update.)
 struct WindowChrome: NSViewRepresentable {
     let docked: Bool
-    /// Source size; in dock mode the window is locked to this aspect ratio (no letterboxing).
+    /// Source size; in dock mode the picture keeps this aspect ratio (no letterboxing).
     let aspect: CGSize?
+    /// Width of the dock-mode scope column as a fraction of the window height (0 when hidden).
+    let scopeColumn: CGFloat
 
     func makeNSView(context: Context) -> ChromeView { ChromeView() }
 
     func updateNSView(_ view: ChromeView, context: Context) {
         view.aspect = aspect
-        view.docked = docked
+        view.docked = docked // before scopeColumn: undocking mustn't reshape the window first
+        view.scopeColumn = scopeColumn
     }
 
     final class ChromeView: NSView {
@@ -429,7 +460,16 @@ struct WindowChrome: NSViewRepresentable {
             didSet {
                 guard aspect != oldValue, docked else { return }
                 // New source while docked: reshape, keeping roughly the same window area.
-                DispatchQueue.main.async { [weak self] in self?.fitToAspect(keepArea: true) }
+                DispatchQueue.main.async { [weak self] in self?.fitToAspect(.keepArea) }
+            }
+        }
+
+        var scopeColumn: CGFloat = 0 {
+            didSet {
+                guard scopeColumn != oldValue, docked else { return }
+                // Scopes shown/hidden (or panes added) while docked: grow or shrink sideways,
+                // leaving the picture as it is.
+                DispatchQueue.main.async { [weak self] in self?.fitToAspect(.keepHeight) }
             }
         }
 
@@ -462,7 +502,7 @@ struct WindowChrome: NSViewRepresentable {
                 window.level = .floating
                 window.collectionBehavior.formUnion([.canJoinAllSpaces, .fullScreenAuxiliary])
                 if undockedSize == nil { undockedSize = window.frame.size }
-                fitToAspect(keepArea: false)
+                fitToAspect(.inside)
             } else {
                 window.styleMask = saved.styleMask
                 window.titlebarAppearsTransparent = saved.titlebarTransparent
@@ -484,20 +524,33 @@ struct WindowChrome: NSViewRepresentable {
             }
         }
 
-        /// Locks the window to the source's aspect ratio and reshapes it to match: on entering
-        /// dock mode the picture is fitted inside the current window (trimming the bars); on a
-        /// source change the window keeps about the same area.
-        private func fitToAspect(keepArea: Bool) {
+        private enum Fit {
+            /// Fit inside the current window (entering dock mode trims the bars).
+            case inside
+            /// About the same window area (new source while docked).
+            case keepArea
+            /// Same height (scope column shown or hidden while docked).
+            case keepHeight
+        }
+
+        /// Locks the window to the picture's aspect ratio plus the scope column, and reshapes
+        /// it to match.
+        private func fitToAspect(_ fit: Fit) {
             guard let window, docked, let a = aspect, a.width > 0, a.height > 0 else { return }
-            window.contentAspectRatio = a
+            // Content width per point of height.
+            let ratio = a.width / a.height + scopeColumn
+            window.contentAspectRatio = NSSize(width: ratio, height: 1)
             let content = window.contentRect(forFrameRect: window.frame).size
             var size: NSSize
-            if keepArea {
-                let w = (content.width * content.height * a.width / a.height).squareRoot()
-                size = NSSize(width: w, height: w * a.height / a.width)
-            } else {
-                let k = min(content.width / a.width, content.height / a.height)
-                size = NSSize(width: a.width * k, height: a.height * k)
+            switch fit {
+            case .inside:
+                let h = min(content.width / ratio, content.height)
+                size = NSSize(width: h * ratio, height: h)
+            case .keepArea:
+                let h = (content.width * content.height / ratio).squareRoot()
+                size = NSSize(width: h * ratio, height: h)
+            case .keepHeight:
+                size = NSSize(width: content.height * ratio, height: content.height)
             }
             if let visible = window.screen?.visibleFrame.size {
                 let k = min(1, visible.width / size.width, visible.height / size.height)
@@ -532,57 +585,103 @@ struct WindowChrome: NSViewRepresentable {
 // MARK: - Keyboard shortcuts guide
 
 struct ShortcutsGuide: View {
-    let dismiss: () -> Void
-
     static let rows: [(keys: String, action: String)] = [
-        ("1", "False Color"),
-        ("2", "Skintone"),
-        ("3", "Tint"),
-        ("4", "Neutrals"),
-        ("↑  ↓", "Previous / next false color preset (False Color mode)"),
-        ("Drag picture", "Move the window"),
-        ("Scroll / pinch", "Zoom toward the pointer (mouse wheel, trackpad pinch, or ⌘ + two-finger scroll)"),
-        ("Two-finger scroll", "Pan around when zoomed in"),
-        ("0 · double-click", "Fit the whole picture (reset zoom)"),
-        ("R", "Select the capture region: drag on the screen overlay (⌥/⇧-drag redraws it), ↩ to apply, F for the whole screen, esc to cancel. Remembered per display."),
-        ("Right-click", "Toggle dock mode: picture only, floating above other windows, window locked to the picture's shape. Right-click again to restore the full window. Control-click works too."),
-        ("S", "Show / hide the scope column (Waveform, Vectorscope, …)"),
-        ("⇧1 – ⇧5", "Focused scope pane: Waveform · Vectorscope · Sat/Lum · Histogram · Twin Peaks"),
-        ("⇧↑  ⇧↓", "Previous / next mode of the focused scope pane"),
-        ("?", "Show / hide this guide"),
+        ("1 – 4", "False Color · Skintone · Tint · Neutrals"),
+        ("←  →", "Previous / next view"),
+        ("↑  ↓", "Previous / next false color preset"),
+        ("↩  ·  S", "Show / hide scopes"),
+        ("⇧1 – ⇧5", "Focused scope: Waveform · Vectorscope · Sat/Lum · Histogram · Twin Peaks"),
+        ("⇧↑  ⇧↓", "Focused scope: previous / next mode"),
+        ("R", "Capture region (↩ apply · F whole screen · esc cancel)"),
+        ("0", "Fit picture"),
+        ("?", "This guide"),
         ("Q", "Quit"),
-        ("esc", "Close this guide"),
+        ("Right-click", "Dock mode on / off"),
+        ("Middle-click", "Next view, or next scope mode (⇧ back)"),
+        ("Double-click", "Fit picture"),
+        ("Scroll · pinch", "Zoom"),
+        ("Two-finger scroll", "Pan"),
+        ("Drag", "Move window"),
     ]
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.45)
-                .ignoresSafeArea()
-                .onTapGesture(perform: dismiss)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Keyboard Shortcuts").font(.headline)
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 7) {
-                    ForEach(Self.rows, id: \.keys) { row in
-                        GridRow {
-                            Text(row.keys)
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                                .gridColumnAlignment(.trailing)
-                            Text(row.action)
-                                .font(.system(size: 12))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 7) {
+            ForEach(Self.rows, id: \.keys) { row in
+                GridRow {
+                    Text(row.keys)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                        .gridColumnAlignment(.trailing)
+                    Text(row.action)
+                        .font(.system(size: 12))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(18)
-            .frame(maxWidth: 420)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .padding(16)
         }
+        .padding(16)
+        .fixedSize()
     }
+}
+
+/// The shortcut guide in its own floating panel, so it never has to fit inside a small
+/// (docked) window. The panel doesn't take keyboard focus: keys, including ? and esc to close
+/// it, keep going to the scope window.
+@MainActor
+final class ShortcutsPanel: NSObject, NSWindowDelegate {
+    static let shared = ShortcutsPanel()
+
+    private var panel: NSPanel?
+    private var onClose: (() -> Void)?
+
+    func setVisible(_ visible: Bool, onClose: @escaping () -> Void) {
+        self.onClose = onClose
+        guard visible else {
+            panel?.orderOut(nil)
+            return
+        }
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        if !panel.isVisible { place(panel) }
+        panel.orderFront(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        // Sized to the whole guide, scrolling only if the screen is shorter than that.
+        let fitting = NSHostingView(rootView: ShortcutsGuide()).fittingSize
+        let maxHeight = ((NSApp.mainWindow?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900) - 60
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: fitting.width, height: min(fitting.height, maxHeight)),
+                            styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
+                            backing: .buffered, defer: true)
+        panel.contentView = NSHostingView(rootView: ScrollView { ShortcutsGuide() })
+        panel.title = "Keyboard Shortcuts"
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isFloatingPanel = true
+        panel.level = .floating // above the dock-mode window, which floats too
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.delegate = self
+        return panel
+    }
+
+    /// Beside the main window (right side if there's room, else left), else centered.
+    private func place(_ panel: NSPanel) {
+        panel.layoutIfNeeded()
+        let size = panel.frame.size
+        guard let main = NSApp.mainWindow, let visible = (main.screen ?? NSScreen.main)?.visibleFrame else {
+            panel.center()
+            return
+        }
+        let gap: CGFloat = 12
+        var x = main.frame.maxX + gap
+        if x + size.width > visible.maxX { x = main.frame.minX - gap - size.width }
+        if x < visible.minX { x = visible.midX - size.width / 2 }
+        let y = min(max(main.frame.maxY - size.height, visible.minY), visible.maxY - size.height)
+        panel.setFrameOrigin(CGPoint(x: x, y: y))
+    }
+
+    func windowWillClose(_ notification: Notification) { onClose?() }
 }
 
 // MARK: - Twin Peaks

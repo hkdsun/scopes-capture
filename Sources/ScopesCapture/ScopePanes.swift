@@ -34,30 +34,36 @@ final class ScopePane: Identifiable {
 /// Right-hand column of 1–3 scope panes.
 struct ScopeStack: View {
     @Environment(AppModel.self) private var model
+    /// Dock mode: smaller panes allowed, no "Add Scope" bar.
+    var compact = false
 
     var body: some View {
         VStack(spacing: 0) {
             VSplitView {
                 ForEach(model.panes) { pane in
                     ScopePaneView(pane: pane)
-                        .frame(minHeight: 140)
+                        .frame(minHeight: compact ? 60 : 140)
                 }
             }
-            HStack {
-                Button {
-                    model.addPane()
-                } label: {
-                    Label("Add Scope", systemImage: "plus")
-                }
-                .buttonStyle(.borderless)
-                .disabled(model.panes.count >= AppModel.maxPanes)
-                Spacer()
-            }
-            .font(.caption)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            if !compact { addBar }
         }
         .background(Color.black)
+    }
+
+    private var addBar: some View {
+        HStack {
+            Button {
+                model.addPane()
+            } label: {
+                Label("Add Scope", systemImage: "plus")
+            }
+            .buttonStyle(.borderless)
+            .disabled(model.panes.count >= AppModel.maxPanes)
+            Spacer()
+        }
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
     }
 }
 
@@ -157,6 +163,8 @@ struct ScopePaneView: View {
     @ViewBuilder
     private var plot: some View {
         let view = MetalScopeView(delegate: pane.renderer, frames: model.frames,
+                                  onRightClick: { model.dockMode.toggle() },
+                                  onMiddleClick: { backwards in model.cycleMode(of: pane, by: backwards ? -1 : 1) },
                                   onMouseDown: { model.focusedPaneID = pane.id }) { view in
             view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
             pane.renderer.view = view

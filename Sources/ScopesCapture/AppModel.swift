@@ -20,13 +20,14 @@ final class AppModel {
             for pane in panes { pane.renderer.legalRange = settings.legalRange }
         }
     }
-    /// Measurement scope column (Waveform, Vectorscope, …). Hidden at launch.
-    var showScopes = false
+    /// Measurement scope column (Waveform, Vectorscope, …). Shown at launch, and in dock mode too.
+    var showScopes = true
     private(set) var panes: [ScopePane] = []
     /// Pane that ⇧1–⇧5 and ⇧↑/⇧↓ act on (the last one clicked).
     var focusedPaneID: UUID?
     static let maxPanes = 3
-    /// Picture-only window: no toolbar, legend, status bar or title bar. Toggled by right-click.
+    /// Picture (plus the scope column, if shown) only: no toolbar, legend, status bar or title
+    /// bar. Toggled by right-click.
     var dockMode = false
     var showShortcuts = false
     /// Short-lived label shown after a keyboard change of mode/preset.
@@ -95,6 +96,9 @@ final class AppModel {
         switch event.keyCode {
         case 126: return stepPreset(by: -1) // ↑
         case 125: return stepPreset(by: 1)  // ↓
+        case 123: cycleView(by: -1); return true // ←
+        case 124: cycleView(by: 1); return true  // →
+        case 36, 76: showScopes.toggle(); return true // return / enter
         default: break
         }
         switch event.characters {
@@ -193,10 +197,23 @@ final class AppModel {
 
     private func stepFocusedPaneMode(by delta: Int) -> Bool {
         guard showScopes, let pane = focusedPane else { return false }
+        cycleMode(of: pane, by: delta)
+        return true
+    }
+
+    /// Steps a scope pane through its modes (e.g. Luma → RGB → Parade), wrapping around.
+    func cycleMode(of pane: ScopePane, by delta: Int) {
+        focusedPaneID = pane.id
         let n = pane.config.kind.modes.count
         pane.config.mode = (pane.config.mode + delta + n) % n
         showToast(pane.config.kind.title + " · " + pane.config.modeName)
-        return true
+    }
+
+    /// Scope column width in dock mode, as a fraction of the window height: enough for each
+    /// stacked pane to be roughly square or wider (a vectorscope stays round).
+    var dockScopeColumn: CGFloat {
+        guard showScopes, !panes.isEmpty else { return 0 }
+        return min(0.9, max(0.45, 1.2 / CGFloat(panes.count)))
     }
 
     private static let panesKey = "scopePanes"
@@ -219,6 +236,13 @@ final class AppModel {
     private func selectMode(_ mode: ImageScopeMode) {
         settings.imageMode = mode
         showToast(mode == .falseColor ? "False Color · \(settings.preset.name)" : mode.rawValue)
+    }
+
+    /// Cycles False Color → Skintone → Tint → Neutrals, wrapping at either end.
+    func cycleView(by delta: Int) {
+        let modes = ImageScopeMode.allCases
+        let i = modes.firstIndex(of: settings.imageMode) ?? 0
+        selectMode(modes[(i + delta + modes.count) % modes.count])
     }
 
     private func stepPreset(by delta: Int) -> Bool {
