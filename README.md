@@ -69,13 +69,17 @@ Scopes Capture is meant to sit next to your grading or retouching app all sessio
 chrome, clicks and mouse travel to a minimum.
 
 - **Dock mode.** Right-click the picture or a scope (or ⌃-click) to strip the window down to the
-  picture and the scope column: no title bar, toolbar, legend or status bar. `S`/`↩` shows or hides
-  the scopes there too. Right-click again to get the full window back at its previous size.
+  picture and the scope plots: no title bar, toolbar, scope headers, legend or status bar.
+  `S`/`↩` shows or hides the scopes there too. Right-click again to get the full window back at
+  its previous size.
   - **Stays on top** of other apps' windows, follows you to every Space, and is set up to sit over
     full-screen apps.
   - **No black bars.** The window locks to the picture's aspect ratio (plus the scope column) when
     you dock, when you resize, and when the source changes. Showing or hiding the scopes widens or
     narrows the window and leaves the picture alone.
+  - **Scopes step aside in a small window.** Shrink the dock window below about 100 pt per scope
+    and the column hides when you let go, leaving the whole window to the picture. Make it taller
+    again and the scopes come back.
 - **Drag the picture to move the window.** This works in both full and dock mode, so you don't need
   a title bar. The first click on an inactive window starts the drag straight away.
 - **Keyboard first, no modifiers.**

@@ -98,7 +98,7 @@ final class AppModel {
         case 125: return stepPreset(by: 1)  // ↓
         case 123: cycleView(by: -1); return true // ←
         case 124: cycleView(by: 1); return true  // →
-        case 36, 76: showScopes.toggle(); return true // return / enter
+        case 36, 76: toggleScopes(); return true // return / enter
         default: break
         }
         switch event.characters {
@@ -115,7 +115,7 @@ final class AppModel {
         case "0": imageScope.resetZoom(); return true
         case "r", "R": editRegion(); return true
         case "s", "S":
-            showScopes.toggle()
+            toggleScopes()
             return true
         default: return false
         }
@@ -209,10 +209,30 @@ final class AppModel {
         showToast(pane.config.kind.title + " · " + pane.config.modeName)
     }
 
+    /// False while the dock window is too short for the scope column, which is hidden then (the
+    /// picture gets the whole window). Updated by the window chrome when a resize ends.
+    var dockScopesFit = true
+
+    /// Dock window content height below which the scope column is hidden (a usable minimum per
+    /// pane).
+    var dockScopesMinHeight: CGFloat { CGFloat(panes.count) * 100 }
+
+    /// Whether dock mode shows the scope column right now.
+    var dockShowsScopes: Bool { showScopes && dockScopesFit && !panes.isEmpty }
+
+    /// S / ↩. In a dock window too short for scopes there's nothing to show: say so instead.
+    func toggleScopes() {
+        if dockMode, showScopes, !dockScopesFit {
+            showToast("Too small for scopes: make the window taller")
+            return
+        }
+        showScopes.toggle()
+    }
+
     /// Scope column width in dock mode, as a fraction of the window height: enough for each
     /// stacked pane to be roughly square or wider (a vectorscope stays round).
     var dockScopeColumn: CGFloat {
-        guard showScopes, !panes.isEmpty else { return 0 }
+        guard dockShowsScopes else { return 0 }
         return min(0.9, max(0.45, 1.2 / CGFloat(panes.count)))
     }
 

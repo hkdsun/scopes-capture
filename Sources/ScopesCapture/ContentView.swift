@@ -32,7 +32,9 @@ struct ContentView: View {
         .toolbar { toolbar }
         .toolbar(docked ? .hidden : .visible, for: .windowToolbar)
         .background(WindowChrome(docked: docked, aspect: model.sourceSize,
-                                 scopeColumn: docked ? model.dockScopeColumn : 0))
+                                 scopeColumn: docked ? model.dockScopeColumn : 0,
+                                 scopesFit: model.dockScopesFit, scopesMinHeight: model.dockScopesMinHeight,
+                                 onScopesFit: { model.dockScopesFit = $0 }))
         .task {
             // Test hooks: `--image <path>` opens a still without touching screen capture
             // (so no permission prompt); `--dock` starts in dock mode; `--dock-cycle` docks and
@@ -82,7 +84,7 @@ struct ContentView: View {
         GeometryReader { geo in
             HStack(spacing: 0) {
                 scopeView
-                if model.showScopes {
+                if model.dockShowsScopes {
                     Rectangle().fill(Color(white: 0.16)).frame(width: 1)
                     ScopeStack(compact: true)
                         .frame(width: min(geo.size.width * 0.75, (geo.size.height * model.dockScopeColumn).rounded()))
@@ -424,6 +426,11 @@ struct WindowChrome: NSViewRepresentable {
     let aspect: CGSize?
     /// Width of the dock-mode scope column as a fraction of the window height (0 when hidden).
     let scopeColumn: CGFloat
+    /// Whether the dock window is currently tall enough for the scope column, the height it
+    /// needs, and where to report a change (checked when a resize ends).
+    let scopesFit: Bool
+    let scopesMinHeight: CGFloat
+    let onScopesFit: (Bool) -> Void
 
     func makeNSView(context: Context) -> ChromeView { ChromeView() }
 
@@ -431,6 +438,9 @@ struct WindowChrome: NSViewRepresentable {
         view.aspect = aspect
         view.docked = docked // before scopeColumn: undocking mustn't reshape the window first
         view.scopeColumn = scopeColumn
+        view.scopesFit = scopesFit
+        view.scopesMinHeight = scopesMinHeight
+        view.onScopesFit = onScopesFit
     }
 
     final class ChromeView: NSView {
@@ -473,9 +483,37 @@ struct WindowChrome: NSViewRepresentable {
             }
         }
 
+        var scopesFit = true
+        var scopesMinHeight: CGFloat = 0 {
+            didSet { if scopesMinHeight != oldValue { DispatchQueue.main.async { [weak self] in self?.checkScopesFit() } } }
+        }
+        var onScopesFit: ((Bool) -> Void)?
+        private var resizeObserver: NSObjectProtocol?
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
+            resizeObserver = window.map { window in
+                NotificationCenter.default.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window,
+                                                       queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.checkScopesFit() }
+                }
+            }
             scheduleApply()
+        }
+
+        /// Hides the dock-mode scope column once the window is too short for it, and brings it
+        /// back once it's tall enough. Only height decides (with a little hysteresis), and showing
+        /// or hiding the column keeps the height, so the two can't chase each other. Runs when a
+        /// live resize ends, not during it, so the window doesn't change shape under the pointer.
+        private func checkScopesFit() {
+            guard let window, docked, !window.inLiveResize else { return }
+            let height = window.contentRect(forFrameRect: window.frame).height
+            let fits = scopesFit ? height >= scopesMinHeight - 16 : height >= scopesMinHeight
+            if fits != scopesFit {
+                scopesFit = fits
+                onScopesFit?(fits)
+            }
         }
 
         /// Runs after SwiftUI's own window updates (e.g. hiding the toolbar), which would
@@ -570,7 +608,10 @@ struct WindowChrome: NSViewRepresentable {
             }
             window.setFrame(frame, display: true, animate: false)
             // SwiftUI re-applies its own title bar styling after a resize; re-assert ours.
-            DispatchQueue.main.async { [weak self] in self?.assertDockedTitlebar() }
+            DispatchQueue.main.async { [weak self] in
+                self?.assertDockedTitlebar()
+                self?.checkScopesFit()
+            }
         }
 
         private func assertDockedTitlebar() {

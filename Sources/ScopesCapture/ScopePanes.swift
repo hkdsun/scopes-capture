@@ -34,18 +34,30 @@ final class ScopePane: Identifiable {
 /// Right-hand column of 1–3 scope panes.
 struct ScopeStack: View {
     @Environment(AppModel.self) private var model
-    /// Dock mode: smaller panes allowed, no "Add Scope" bar.
+    /// Dock mode: just the plots, stacked in equal panes with no minimum size (so the column
+    /// shrinks with the window instead of squeezing the picture), no headers or "Add Scope" bar.
     var compact = false
 
     var body: some View {
         VStack(spacing: 0) {
-            VSplitView {
-                ForEach(model.panes) { pane in
-                    ScopePaneView(pane: pane)
-                        .frame(minHeight: compact ? 60 : 140)
+            if compact {
+                VStack(spacing: 1) {
+                    ForEach(model.panes) { pane in
+                        ScopePaneView(pane: pane, compact: true)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                            .clipped()
+                    }
                 }
+                .background(Color(white: 0.16))
+            } else {
+                VSplitView {
+                    ForEach(model.panes) { pane in
+                        ScopePaneView(pane: pane)
+                            .frame(minHeight: 140)
+                    }
+                }
+                addBar
             }
-            if !compact { addBar }
         }
         .background(Color.black)
     }
@@ -70,19 +82,21 @@ struct ScopeStack: View {
 struct ScopePaneView: View {
     @Environment(AppModel.self) private var model
     let pane: ScopePane
+    /// Dock mode: the plot only (no header, no focus line).
+    var compact = false
 
     private var focused: Bool { model.focusedPaneID == pane.id }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            if !compact { header }
             plot
-                .padding(8)
+                .padding(compact ? 4 : 8)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Color.black)
         .overlay(alignment: .top) {
-            Rectangle().fill(focused ? Color.accentColor.opacity(0.7) : .clear).frame(height: 1)
+            Rectangle().fill(focused && !compact ? Color.accentColor.opacity(0.7) : .clear).frame(height: 1)
         }
     }
 
